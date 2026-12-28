@@ -13,6 +13,7 @@ or expect updates on upgrade.
 | [gvfs-mounts.yazi](gvfs-mounts.yazi/) | Mount/unmount/jump GVFS locations (SMB/NFS/SFTP/MTP/encrypted drives) via `gio`, Avahi discovery. | `gvfs` (+ `gvfs-smb`/`gvfs-nfs`/`gvfs-mtp`), `avahi`, `gnome-keyring` | `ya pkg add snowfox-rubait/yazi-plugins:gvfs-mounts` |
 | [archive-tools.yazi](archive-tools.yazi/) | Compress/extract/list/test archives: 7z/zip AES-256 + header encryption + splitting, tar family. | `7z` (Arch: `7zip`), GNU `tar`, `zstd`/`xz`/`gzip`/`bzip2` | `ya pkg add snowfox-rubait/yazi-plugins:archive-tools` |
 | [open-with.yazi](open-with.yazi/) | Open With via the real GTK AppChooserDialog, system mimeapps registry. | `python-gobject`, `gtk4` | `ya pkg add snowfox-rubait/yazi-plugins:open-with` |
+| [drag-drop.yazi](drag-drop.yazi/) | Drag files out of / into Yazi via a ripdrag popup handle. | `ripdrag` (Arch AUR) | `ya pkg add snowfox-rubait/yazi-plugins:drag-drop` |
 
 Each plugin's README has its keybind snippet and behavior/limits.
 Example keymap entries live in the
