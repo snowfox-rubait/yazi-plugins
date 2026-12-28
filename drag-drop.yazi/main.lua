@@ -1,7 +1,7 @@
 -- drag-drop.yazi -- drag files out of / into Yazi via ripdrag.
--- Keys (keymap.toml): , d drag out (selected/hovered), , D drag in.
--- Comma is Yazi's native sort prefix; ,d and ,D are free chords in it,
--- so native sort binds (,m ,a ,s ...) are untouched.
+-- Keys (keymap.toml): < d drag out (selected/hovered), < D drag in.
+-- '<' (Shift+,) is unbound in Yazi defaults (comma is the native sort
+-- prefix, so it is deliberately not used here).
 --
 -- A terminal cannot be a Wayland drag source, so ripdrag's popup window
 -- is the drag handle: keybind -> popup -> drag. Drag-out receiver decides

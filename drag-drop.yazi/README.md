@@ -18,28 +18,28 @@ yay -S ripdrag
 
 ## Keybinds
 
-Comma is Yazi's native sort prefix; `,d`/`,D` are free chords in it,
-native sort binds stay untouched.
+`<` (Shift+comma) is unbound in Yazi's defaults; comma itself is the
+native sort prefix and is deliberately not used.
 
 ```toml
 [[mgr.prepend_keymap]]
-on = [",", "d"]
+on = ["<", "d"]
 run = "plugin drag-drop -- out"
 desc = "Drag out (ripdrag)"
 
 [[mgr.prepend_keymap]]
-on = [",", "D"]
+on = ["<", "D"]
 run = "plugin drag-drop -- in"
 desc = "Drag in here (ripdrag)"
 ```
 
 ## Behavior
 
-- **Drag out** (`,d`): selected files, else hovered, appear in a ripdrag
+- **Drag out** (`<d`): selected files, else hovered, appear in a ripdrag
   popup (`-x` exits after first drop, `-a` drag-all handle). Drag into a
   browser upload, chat app, GUI file manager, editor. The receiving app
   (and modifier keys) decides copy vs move — Yazi has no say.
-- **Drag in** (`,D`): drop-target popup; drop files from a GUI app, then
+- **Drag in** (`<D`): drop-target popup; drop files from a GUI app, then
   pick copy / move / cancel. Lands in Yazi's current directory.
   Collisions are skipped and reported, never overwritten. Files already
   in the directory are skipped. Text/URL drops are ignored (paths only).
