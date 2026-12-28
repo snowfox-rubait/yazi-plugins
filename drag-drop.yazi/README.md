@@ -1,10 +1,11 @@
 # drag-drop.yazi
 
-Drag files out of and into [Yazi](https://yazi-rs.github.io) via
-[ripdrag](https://github.com/nik012003/ripdrag).
+Drag files out of and into [Yazi](https://yazi-rs.github.io):
+out via [ripdrag](https://github.com/nik012003/ripdrag), in via a small
+GTK drop target (`droptarget.py`, python-gobject + gtk4).
 
-A terminal cannot be a Wayland drag source, so ripdrag's small popup
-window is the drag handle: **keybind → popup → drag**. There is no
+A terminal cannot be a Wayland drag source, so a small popup window is
+the drag handle: **keybind → popup → drag**. There is no
 dragging rows directly out of Yazi, and no drag between Yazi folders
 (yank/paste stays the way).
 
@@ -36,20 +37,30 @@ desc = "Drag in here (ripdrag)"
 ## Behavior
 
 - **Drag out** (`<d`): selected files, else hovered, appear in a ripdrag
-  popup (`-x` exits after first drop, `-a` drag-all handle). Drag into a
-  browser upload, chat app, GUI file manager, editor. The receiving app
-  (and modifier keys) decides copy vs move — Yazi has no say.
-- **Drag in** (`<D`): drop-target popup; drop files from a GUI app, then
-  pick copy / move / cancel. Lands in Yazi's current directory.
-  Collisions are skipped and reported, never overwritten. Files already
-  in the directory are skipped. Text/URL drops are ignored (paths only).
-- Missing ripdrag: error notification with the install command, no crash.
+  popup. **Grab the "Drag All Items" bar (or a file row) in the popup,
+  drag to the target app, release.** `-x` exits after first drop, `-a`
+  drag-all handle, click-to-open disabled so clicks don't steal the
+  drag. The receiving app (and modifier keys) decides copy vs move —
+  Yazi has no say.
+- **Drag in** (`<D`): GTK drop-target popup ("Drop files or images
+  here"). Drop files from a GUI file manager, **or drag an image from a
+  browser** — image data is saved as `dropped-image.png`, an http(s)
+  image URL is downloaded (25MB cap). Then pick copy / move / cancel in
+  Yazi; lands in the current directory. Collisions are skipped and
+  reported, never overwritten. Files already in the directory are
+  skipped. Plain-text drops are ignored. If python-gobject/gtk4 is
+  missing it falls back to `ripdrag --target` (files only — browser
+  image drags offer image data/URL, not local files, so ripdrag alone
+  cannot catch them).
+- Missing ripdrag (drag out): error notification with the install
+  command, no crash.
 
 ## Limits
 
-- Two-step flow, always. Popup is a real window; add a compositor rule
-  to float/pin it if it tiles awkwardly (check its class after install,
-  e.g. `hyprctl clients`).
+- Two-step flow, always. Popups are real windows; float/pin them with a
+  compositor rule. Classes: `it.catboy.ripdrag` (out),
+  `org.snowfox.yazi-drag-drop` (in). Hyprland/Omarchy:
+  `o.window("^(it\\.catboy\\.ripdrag|org\\.snowfox\\.yazi-drag-drop)$", { float = true, center = true, pin = true })`
 - Filenames containing newlines: drag-out fine (argv), drag-in parsing is
   line-based and will mishandle them.
 - Tested against Yazi 26.9.1.

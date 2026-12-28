@@ -11,5 +11,6 @@ jobs:
         run: for f in */main.lua; do luac5.4 -p "$f" || luac -p "$f"; done
       - name: Python helper
         run: |
-          python3 -m py_compile open-with.yazi/appchooser.py
+          python3 -m py_compile open-with.yazi/appchooser.py drag-drop.yazi/droptarget.py
           python3 open-with.yazi/appchooser.py --self-test
+          python3 drag-drop.yazi/droptarget.py --self-test

@@ -3,10 +3,13 @@
 -- '<' (Shift+,) is unbound in Yazi defaults (comma is the native sort
 -- prefix, so it is deliberately not used here).
 --
--- A terminal cannot be a Wayland drag source, so ripdrag's popup window
--- is the drag handle: keybind -> popup -> drag. Drag-out receiver decides
--- copy vs move. Drag-in accepts file paths only (text/URL drops ignored).
--- Requires: ripdrag (Arch AUR: yay -S ripdrag).
+-- A terminal cannot be a Wayland drag source, so a popup window is the
+-- drag handle: keybind -> popup -> drag. Drag-out (ripdrag) receiver
+-- decides copy vs move. Drag-in uses droptarget.py (GTK, accepts files,
+-- image data, and http(s) URLs -- browser image drags offer those, not
+-- local files), falling back to ripdrag --target (files only).
+-- Requires: ripdrag (Arch AUR: yay -S ripdrag); drag-in helper needs
+-- python-gobject + gtk4.
 
 local M = {}
 
@@ -96,25 +99,61 @@ local function drag_out()
 	if #paths == 0 then notify("No file selected or hovered", "warn"); return end
 	if not have_ripdrag() then missing(); return end
 	table.sort(paths)
-	local args = { "--and-exit", "--all" }
+	-- -x exits after first drop,
+	-- -a adds a drag-all handle, -n stops click-to-open stealing the
+	-- drag, -b shows basenames, compact window.
+	local args = { "--and-exit", "--all", "--no-click",
+		"--basename", "--content-width", "300", "--content-height", "220" }
 	for _, p in ipairs(paths) do args[#args + 1] = p end
 	local child, err = Command("ripdrag"):arg(args):spawn()
 	if not child then
 		notify("Failed to start ripdrag: " .. tostring(err), "error")
+		return
 	end
-	-- Detached popup; Yazi stays usable. -x exits after first drop,
-	-- -a adds a drag-all handle for multi-select.
+	-- Wait for ripdrag to exit: returning immediately gets the
+	-- spawned child killed with the plugin task (verified: popup
+	-- never appears, setsid does not save it). Async context, so
+	-- Yazi stays usable while the popup is open; -x exits ripdrag
+	-- after the first successful drop.
+	child:wait()
+end
+
+local function helper_path()
+	-- Same resolution open-with uses: this file's own directory
+	-- (works for symlink installs and ya pkg installs alike).
+	local src = debug.getinfo(1, "S").source:gsub("^@", "")
+	local dir = src:match("^(.*)/[^/]+$") or "."
+	return dir .. "/droptarget.py"
 end
 
 local function drag_in()
 	local _, cwd = get_state()
-	if not have_ripdrag() then missing(); return end
-	notify("Drop files on the ripdrag window...")
+	notify("Drop files or images on the popup window...")
 	-- Async context: output() waits for popup without freezing the UI
-	-- the way ui.hide() does on this build.
-	local out, err = Command("ripdrag"):arg({ "--target", "--and-exit" }):output()
+	-- the way ui.hide() does on this build. GTK helper first (files +
+	-- image data + URLs); ripdrag --target fallback (files only).
+	local out, err
+	local helper = helper_path()
+	if helper then
+		out, err = Command("python3"):arg({ helper }):output()
+	end
+	if not out or (not out.status.success and trim(out.stdout) == "") then
+		if not have_ripdrag() then
+			if helper and out and trim(out.stderr or "") ~= "" then
+				notify("Drop helper failed: " .. trim(out.stderr), "error")
+			else
+				missing()
+			end
+			return
+		end
+		out, err = Command("ripdrag"):arg({ "--target", "--and-exit",
+			"--content-width", "300", "--content-height", "180" }):output()
+	end
 	if err or not out then
-		notify("ripdrag failed: " .. tostring(err), "error"); return
+		notify("Drop target failed: " .. tostring(err), "error"); return
+	end
+	if trim(out.stderr or "") ~= "" and trim(out.stdout) == "" then
+		notify("Drop failed: " .. trim(out.stderr), "error"); return
 	end
 	local paths, ignored = M.parse_drop(out.stdout)
 	if #paths == 0 then
