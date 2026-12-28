@@ -143,6 +143,14 @@ local function drag_in()
 	local helper = helper_path()
 	if helper then
 		out, err = Command("python3"):arg({ helper }):output()
+		-- Handled failure (unsupported drop, download HTTP error, ...):
+		-- helper reports the reason; notify it, never fall through to
+		-- a second ripdrag popup or a silent "nothing dropped".
+		local reason = out and (out.stderr or ""):match("DRAGDROP_ERROR:%s*(.-)%s*$")
+		if reason and trim(out.stdout or "") == "" then
+			notify("Drop failed: " .. reason, "error")
+			return
+		end
 	end
 	if not out or (not out.status.success and trim(out.stdout) == "") then
 		if not have_ripdrag() then
@@ -164,7 +172,7 @@ local function drag_in()
 	end
 	local paths, ignored = M.parse_drop(out.stdout)
 	if #paths == 0 then
-		notify(ignored > 0 and "Drop contained no files (text/URL ignored)" or "Nothing dropped", "warn")
+		notify(ignored > 0 and "Drop contained no files (see ~/.cache/yazi-drag-drop.log)" or "Nothing dropped", "warn")
 		return
 	end
 	local action = ya.which({ cands = {

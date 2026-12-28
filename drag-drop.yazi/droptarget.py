@@ -2,16 +2,28 @@
 """Drop target for drag-drop.yazi: accepts files, image data, and URLs.
 
 Prints one local path per line on stdout after a successful drop, then
-exits 0. Browser image drags offer image data and/or an http(s) URL
-instead of a local file, so those are saved/downloaded to a temp dir
-and the resulting path is printed. Cancel/close prints nothing.
-Requires python-gobject + gtk4.
+exits 0. Browser image drags offer no local file: depending on browser
+and site they offer image data, text/uri-list / text/x-moz-url with an
+http(s) URL (Google Images offers a wrapper URL with the real image in
+its imgurl= parameter), and/or text/html containing an <img> tag. All
+of those are handled, in priority order: file paths > image data >
+direct image URL > <img> src from HTML > plain-text URL. URLs are
+downloaded (25MB cap, image content only) to a temp dir and the
+resulting path printed.
+
+Diagnostics (offered mimes, chosen type, errors; never file contents)
+are appended to ~/.cache/yazi-drag-drop.log. A handled failure prints
+"DRAGDROP_ERROR: <reason>" to stderr and exits 3 so the plugin can
+notify the reason instead of falling back silently. Cancel/close
+prints nothing and exits 0. Requires python-gobject + gtk4.
 """
-import mimetypes
+import datetime
+import html as html_mod
 import os
 import re
 import sys
 import tempfile
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -23,6 +35,45 @@ from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
 MAX_BYTES = 25 * 1024 * 1024
 TMPDIR = tempfile.mkdtemp(prefix="yazi-drag-drop-")
+LOG_PATH = os.path.join(
+    os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"),
+    "yazi-drag-drop.log")
+
+# Everything a browser/file manager might offer for a file or image
+# drag. Firefox/Zen image drags offer text/x-moz-url + text/html and
+# sometimes no image/* at all; Chromium offers text/uri-list +
+# text/html. Missing a mime here means the drop is refused at
+# drag-enter and nothing happens.
+ACCEPT_MIMES = (
+    "text/uri-list",
+    "image/png", "image/jpeg", "image/webp", "image/gif",
+    "image/bmp", "image/avif",
+    "text/x-moz-url", "text/x-moz-url-priv",
+    "text/html",
+    "text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING",
+)
+# Read attempts in priority order. uri-list first so real file paths
+# win; its http(s) URLs are stashed and only downloaded after image
+# data (exact pixels, no network) has had its chance.
+ATTEMPT_ORDER = ACCEPT_MIMES
+
+CTYPE_EXT = {
+    "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp",
+    "image/gif": ".gif", "image/avif": ".avif", "image/bmp": ".bmp",
+    "image/svg+xml": ".svg", "image/x-icon": ".ico",
+    "image/vnd.microsoft.icon": ".ico", "image/tiff": ".tiff",
+}
+IMAGE_EXTS = set(CTYPE_EXT.values()) | {".jpeg"}
+
+
+def log(msg):
+    try:
+        os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
+        ts = datetime.datetime.now().isoformat(timespec="seconds")
+        with open(LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(f"{ts} {msg}\n")
+    except OSError:
+        pass
 
 
 def save_bytes(name, data):
@@ -38,22 +89,150 @@ def save_bytes(name, data):
     return path
 
 
-def download(url):
-    if not url.startswith(("http://", "https://")):
-        return None
-    req = urllib.request.Request(url, headers={"User-Agent": "yazi-drag-drop"})
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        data = resp.read(MAX_BYTES + 1)
-        if len(data) > MAX_BYTES:
-            raise ValueError("download too large (>25MB)")
-        ctype = resp.headers.get_content_type()
-    name = os.path.basename(urllib.parse.urlparse(url).path) or "download"
-    if "." not in name:
-        name += mimetypes.guess_extension(ctype) or ".bin"
+def sniff_ext(data):
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return ".webp"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return ".gif"
+    if data[4:12] in (b"ftypavif", b"ftypavis"):
+        return ".avif"
+    if data.startswith(b"BM"):
+        return ".bmp"
+    if data.lstrip()[:5].lower() in (b"<svg ", b"<svg>", b"<?xml"):
+        return ".svg"
+    return None
+
+
+def unwrap_image_url(url):
+    """Google Images / Bing wrapper URL -> real image URL.
+
+    e.g. google.com/imgres?imgurl=https://host/pic.jpg&imgrefurl=...
+    """
+    for _ in range(3):
+        try:
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        except ValueError:
+            return url
+        inner = None
+        for key in ("imgurl", "mediaurl"):
+            if qs.get(key) and qs[key][0].startswith(("http://", "https://")):
+                inner = qs[key][0]
+                break
+        if not inner or inner == url:
+            return url
+        url = inner
+    return url
+
+
+def process_download(url, data, ctype):
+    """Validate downloaded bytes are an image; save; return path."""
+    if len(data) > MAX_BYTES:
+        raise ValueError("download too large (>25MB)")
+    ext = sniff_ext(data) or CTYPE_EXT.get((ctype or "").lower())
+    if not ext:
+        host = urllib.parse.urlparse(url).netloc
+        raise ValueError(
+            f"URL returned {ctype or 'unknown content'}, not an image ({host})")
+    name = urllib.parse.unquote(
+        os.path.basename(urllib.parse.urlparse(url).path)) or "download"
+    stem, old_ext = os.path.splitext(name)
+    if old_ext.lower() not in IMAGE_EXTS:
+        name = (stem or "download") + ext
     return save_bytes(name, data)
 
 
+def download(url):
+    url = unwrap_image_url(url)
+    if not url.startswith(("http://", "https://")):
+        raise ValueError("not an http(s) URL")
+    parsed = urllib.parse.urlparse(url)
+    req = urllib.request.Request(url, headers={
+        # Hotlink protection commonly 403s unknown agents.
+        "User-Agent": ("Mozilla/5.0 (X11; Linux x86_64; rv:128.0) "
+                       "Gecko/20100101 Firefox/128.0"),
+        "Accept": "image/avif,image/webp,image/png,image/jpeg,*/*;q=0.8",
+        "Referer": f"{parsed.scheme}://{parsed.netloc}/",
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = resp.read(MAX_BYTES + 1)
+            ctype = resp.headers.get_content_type()
+            status = resp.status
+            url = resp.geturl()  # name from final URL after redirects
+    except urllib.error.HTTPError as e:
+        raise ValueError(
+            f"HTTP {e.code} downloading image from {parsed.netloc}") from e
+    except urllib.error.URLError as e:
+        raise ValueError(
+            f"download failed from {parsed.netloc}: {e.reason}") from e
+    log(f"download host={parsed.netloc} status={status} "
+        f"ctype={ctype} bytes={len(data)}")
+    return process_download(url, data, ctype)
+
+
+def decode_text(raw):
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16", "replace")
+    if b"\x00" in raw[:200]:  # text/x-moz-url is UTF-16LE on some builds
+        return raw.decode("utf-16-le", "replace")
+    return raw.decode("utf-8", "replace")
+
+
+def parse_uri_list(text):
+    files, urls = [], []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("file://"):
+            p = Gio.File.new_for_uri(line).get_path()
+            if p:
+                files.append(p)
+        elif line.startswith(("http://", "https://")):
+            urls.append(line)
+    return files, urls
+
+
+def parse_moz_url(text):
+    # Format: URL newline title (repeatable). Keep URL lines only.
+    return [ln.strip() for ln in text.splitlines()
+            if ln.strip().startswith(("http://", "https://"))]
+
+
+def extract_html_image_urls(text):
+    urls = []
+    for m in re.finditer(
+            r"<img\b[^>]*?\b(?:src|data-src)\s*=\s*[\"']([^\"']+)[\"']",
+            text, re.IGNORECASE):
+        urls.append(html_mod.unescape(m.group(1).strip()))
+    if not urls:  # srcset-only markup: first candidate URL
+        m = re.search(r"\bsrcset\s*=\s*[\"']\s*([^\s,\"']+)",
+                      text, re.IGNORECASE)
+        if m:
+            urls.append(html_mod.unescape(m.group(1).strip()))
+    out = []
+    for u in urls:
+        if u.startswith("//"):
+            u = "https:" + u
+        if u.startswith(("http://", "https://")):
+            out.append(u)
+    return out
+
+
+def extract_plain_urls(text):
+    return re.findall(r"https?://[^\s<>\"']+", text)
+
+
+def choose_attempts(offered):
+    return [m for m in ATTEMPT_ORDER if m in offered]
+
+
 def handle_value(value):
+    """Legacy helper (self-test / plain values): paths from a value."""
     paths = []
     if isinstance(value, Gdk.FileList):
         for f in value.get_files():
@@ -64,18 +243,10 @@ def handle_value(value):
         data = value.save_to_png_bytes().get_data()
         paths.append(save_bytes("dropped-image.png", data))
     elif isinstance(value, str):
-        for line in value.splitlines():
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            if line.startswith("file://"):
-                p = Gio.File.new_for_uri(line).get_path()
-                if p:
-                    paths.append(p)
-            elif line.startswith(("http://", "https://")):
-                p = download(line)
-                if p:
-                    paths.append(p)
+        files, urls = parse_uri_list(value)
+        paths.extend(files)
+        for u in urls:
+            paths.append(download(u))
     return paths
 
 
@@ -83,6 +254,11 @@ class App(Gtk.Application):
     def __init__(self):
         super().__init__(application_id="org.snowfox.yazi-drag-drop")
         self.result = []
+        self.exit_code = 0
+        self.attempts = []
+        self.stashed_urls = []
+        self.errors = []
+        self.drop = None
 
     def do_activate(self):
         win = Gtk.ApplicationWindow(application=self, title="Drop here")
@@ -96,10 +272,9 @@ class App(Gtk.Application):
 
         # Async target with explicit mime types: Gtk.DropTarget value
         # conversion silently never delivers texture drops (verified
-        # headless), and browsers offer image/png + text/uri-list.
+        # headless).
         builder = Gdk.ContentFormatsBuilder.new()
-        for mime in ("text/uri-list", "image/png", "image/jpeg",
-                     "image/webp", "text/plain;charset=utf-8", "text/plain"):
+        for mime in ACCEPT_MIMES:
             builder.add_mime_type(mime)
         builder.add_gtype(Gdk.FileList)
         target = Gtk.DropTargetAsync.new(builder.to_formats(),
@@ -109,79 +284,186 @@ class App(Gtk.Application):
         win.add_controller(target)
         win.present()
 
+    def offered_mimes(self, drop):
+        formats = drop.get_formats()
+        return {m for m in ACCEPT_MIMES if formats.contain_mime_type(m)}
+
     def on_accept(self, target, drop):
-        if os.environ.get("DRAGDROP_DEBUG"):
-            print("accept", drop.get_formats().to_string(),
-                  file=sys.stderr, flush=True)
-        return True
+        offered = self.offered_mimes(drop)
+        log(f"accept offered={drop.get_formats().to_string()} "
+            f"matched={sorted(offered)}")
+        return bool(offered) or drop.get_formats().contain_gtype(
+            Gdk.FileList)
 
     def on_drop(self, target, drop, x, y):
-        formats = drop.get_formats()
-        # Prefer image data (browser image drag: exact pixels), then
-        # uri-list (files from Folio, or image URL to download).
-        for mime in ("image/png", "image/jpeg", "image/webp",
-                     "text/uri-list", "text/plain;charset=utf-8",
-                     "text/plain"):
-            if formats.contain_mime_type(mime):
-                if os.environ.get("DRAGDROP_DEBUG"):
-                    print("drop mime", mime, file=sys.stderr, flush=True)
-                drop.read_async([mime], GLib.PRIORITY_DEFAULT, None,
-                                self.on_read, (drop, mime))
-                return True
-        print("drop contained no supported type", file=sys.stderr, flush=True)
-        drop.finish(0)
-        return False
+        self.drop = drop
+        offered = self.offered_mimes(drop)
+        log(f"drop offered={drop.get_formats().to_string()} "
+            f"matched={sorted(offered)}")
+        self.attempts = choose_attempts(offered)
+        if not self.attempts:
+            self.fail("Drop contained no supported type "
+                      f"(offered: {drop.get_formats().to_string()})")
+            return False
+        self.next_attempt()
+        return True
 
-    def on_read(self, drop, result, data):
-        drop_obj, mime = data
+    def next_attempt(self):
+        if not self.attempts:
+            self.try_downloads()
+            return
+        mime = self.attempts.pop(0)
+        log(f"trying mime={mime}")
+        self.drop.read_async([mime], GLib.PRIORITY_DEFAULT, None,
+                             self.on_read, mime)
+
+    def on_read(self, drop, result, mime):
         try:
             stream, _ = drop.read_finish(result)
-        except Exception as e:
-            print(f"drop failed: {e}", file=sys.stderr, flush=True)
-            drop_obj.finish(0)
+        except Exception as e:  # noqa: BLE001 - report, try next mime
+            log(f"read failed mime={mime}: {e}")
+            self.errors.append(f"{mime}: {e}")
+            self.next_attempt()
             return
         self._chunks = []
         stream.read_bytes_async(65536, GLib.PRIORITY_DEFAULT, None,
-                                self.on_chunk, (drop_obj, mime, stream))
+                                self.on_chunk, (mime, stream))
 
     def on_chunk(self, stream, result, data):
-        drop_obj, mime, stream_obj = data
+        mime, stream_obj = data
         try:
             chunk = stream.read_bytes_finish(result)
-        except Exception as e:
-            print(f"drop failed: {e}", file=sys.stderr, flush=True)
-            drop_obj.finish(0)
+        except Exception as e:  # noqa: BLE001
+            log(f"read failed mime={mime}: {e}")
+            self.errors.append(f"{mime}: {e}")
+            self.next_attempt()
             return
         if chunk.get_size() > 0:
             self._chunks.append(chunk.get_data())
+            if sum(len(c) for c in self._chunks) > MAX_BYTES:
+                log(f"drop too large mime={mime}")
+                self.errors.append(f"{mime}: drop too large (>25MB)")
+                self.next_attempt()
+                return
             stream.read_bytes_async(65536, GLib.PRIORITY_DEFAULT, None,
                                     self.on_chunk, data)
             return
         raw = b"".join(self._chunks)
-        if os.environ.get("DRAGDROP_DEBUG"):
-            print("raw", len(raw), mime, file=sys.stderr, flush=True)
+        log(f"read mime={mime} bytes={len(raw)}")
         try:
-            if mime.startswith("image/"):
-                ext = mime.split("/")[1].replace("jpeg", "jpg")
-                self.result = [save_bytes(f"dropped-image.{ext}", raw)]
-            else:
-                self.result = handle_value(raw.decode("utf-8", "replace"))
-        except Exception as e:
-            print(f"drop failed: {e}", file=sys.stderr, flush=True)
-            drop_obj.finish(0)
+            self.process(mime, raw)
+        except Exception as e:  # noqa: BLE001
+            log(f"process failed mime={mime}: {e}")
+            self.errors.append(str(e))
+            self.next_attempt()
+
+    def process(self, mime, raw):
+        if mime.startswith("image/"):
+            if not raw:
+                raise ValueError("empty image data")
+            ext = sniff_ext(raw) or CTYPE_EXT.get(mime, ".png")
+            self.succeed([save_bytes(f"dropped-image{ext}", raw)])
             return
-        drop_obj.finish(Gdk.DragAction.COPY if self.result else 0)
-        if self.result:
-            for p in self.result:
-                print(p, flush=True)
-            self.quit()
+        text = decode_text(raw)
+        if mime == "text/uri-list":
+            files, urls = parse_uri_list(text)
+            if files:
+                self.succeed(files)
+                return
+            self.stashed_urls.extend(urls)
+        elif mime.startswith("text/x-moz-url"):
+            self.stashed_urls.extend(parse_moz_url(text))
+        elif mime == "text/html":
+            self.stashed_urls.extend(extract_html_image_urls(text))
+        else:  # plain text variants
+            self.stashed_urls.extend(extract_plain_urls(text))
+        self.next_attempt()
+
+    def try_downloads(self):
+        seen, errors = set(), list(self.errors)
+        for url in self.stashed_urls:
+            url = unwrap_image_url(url)
+            if url in seen:
+                continue
+            seen.add(url)
+            try:
+                path = download(url)
+            except Exception as e:  # noqa: BLE001
+                log(f"download failed: {e}")
+                errors.append(str(e))
+                continue
+            self.succeed([path])
+            return
+        if errors:
+            self.fail("; ".join(errors))
+        else:
+            self.fail("Drop contained no files, image data, or image URL")
+
+    def succeed(self, paths):
+        self.result = paths
+        log(f"success paths={len(paths)}")
+        if self.drop:
+            self.drop.finish(Gdk.DragAction.COPY)
+        for p in paths:
+            print(p, flush=True)
+        self.quit()
+
+    def fail(self, reason):
+        log(f"failed: {reason}")
+        print(f"DRAGDROP_ERROR: {reason}", file=sys.stderr, flush=True)
+        self.exit_code = 3
+        if self.drop:
+            self.drop.finish(0)
+        self.quit()
+
+
+def self_test():
+    assert save_bytes("a b.png", b"x").endswith("a_b.png")
+    assert handle_value("file:///tmp/x%20y.txt") == ["/tmp/x y.txt"]
+    assert handle_value("plain text") == []
+    # Priority: file paths, then image data, then moz-url, html, plain.
+    assert choose_attempts({"text/html", "image/png", "text/uri-list",
+                            "text/x-moz-url", "text/plain"}) == [
+        "text/uri-list", "image/png", "text/x-moz-url",
+        "text/html", "text/plain"]
+    files, urls = parse_uri_list(
+        "# comment\r\nfile:///tmp/a%20b.txt\r\nhttps://h/i.jpg\r\n")
+    assert files == ["/tmp/a b.txt"] and urls == ["https://h/i.jpg"]
+    assert parse_moz_url("https://h/i.jpg\nTitle\n") == ["https://h/i.jpg"]
+    assert decode_text("https://h/i.jpg\nT".encode("utf-16-le")) == \
+        "https://h/i.jpg\nT"
+    assert extract_html_image_urls(
+        '<a href="https://page/"><img src="https://h/pic.jpg?a=1&amp;b=2">'
+        "</a>") == ["https://h/pic.jpg?a=1&b=2"]
+    assert extract_html_image_urls(
+        "<img srcset='//cdn.h/p.webp 1x, //cdn.h/p2.webp 2x'>") == \
+        ["https://cdn.h/p.webp"]
+    assert extract_plain_urls("see https://h/i.png ok") == \
+        ["https://h/i.png"]
+    assert unwrap_image_url(
+        "https://www.google.com/imgres?imgurl=https%3A%2F%2Fh%2Fpic.jpg"
+        "&imgrefurl=https%3A%2F%2Fpage%2F") == "https://h/pic.jpg"
+    assert unwrap_image_url("https://h/pic.jpg") == "https://h/pic.jpg"
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    assert sniff_ext(png) == ".png"
+    # Wrapper/extensionless URL + image bytes -> named with real ext.
+    assert process_download("https://h/photo", png,
+                            "application/octet-stream").endswith("photo.png")
+    assert process_download("https://h/pic.php?id=3", png,
+                            "image/png").endswith("pic.png")
+    try:
+        process_download("https://h/page", b"<html>nope</html>",
+                         "text/html")
+        raise AssertionError("html accepted as image")
+    except ValueError as e:
+        assert "not an image" in str(e)
+    print("self-test ok")
 
 
 if __name__ == "__main__":
     if "--self-test" in sys.argv:
-        assert save_bytes("a b.png", b"x").endswith("a_b.png")
-        assert handle_value("file:///tmp/x%20y.txt") == ["/tmp/x y.txt"]
-        assert handle_value("plain text") == []
-        print("self-test ok")
+        self_test()
         sys.exit(0)
-    sys.exit(App().run(sys.argv))
+    app = App()
+    app.run(sys.argv)
+    sys.exit(app.exit_code)

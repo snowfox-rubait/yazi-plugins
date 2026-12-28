@@ -44,14 +44,22 @@ desc = "Drag in here (ripdrag)"
   Yazi has no say.
 - **Drag in** (`<D`): GTK drop-target popup ("Drop files or images
   here"). Drop files from a GUI file manager, **or drag an image from a
-  browser** — image data is saved as `dropped-image.png`, an http(s)
-  image URL is downloaded (25MB cap). Then pick copy / move / cancel in
-  Yazi; lands in the current directory. Collisions are skipped and
+  browser** — anything without a local file path is handled, in
+  priority order: file paths, image data (saved as `dropped-image.*`),
+  direct image URL (`text/uri-list` / Firefox `text/x-moz-url`), the
+  `<img>` src from `text/html`, then a plain-text URL. Google Images /
+  Bing wrapper URLs are unwrapped (`imgurl=` / `mediaurl=`) to the real
+  image; downloads use a browser user-agent, follow redirects, are
+  capped at 25MB, and must actually be images (an HTML page URL is
+  rejected with the reason, not saved). Then pick copy / move / cancel
+  in Yazi; lands in the current directory. Collisions are skipped and
   reported, never overwritten. Files already in the directory are
-  skipped. Plain-text drops are ignored. If python-gobject/gtk4 is
-  missing it falls back to `ripdrag --target` (files only — browser
-  image drags offer image data/URL, not local files, so ripdrag alone
-  cannot catch them).
+  skipped. Failures notify with the reason (e.g. download HTTP status)
+  and are logged with the offered mime types to
+  `~/.cache/yazi-drag-drop.log` — check there first if a browser drag
+  does nothing. If python-gobject/gtk4 is missing it falls back to
+  `ripdrag --target` (files only — browser image drags offer image
+  data/URL, not local files, so ripdrag alone cannot catch them).
 - Missing ripdrag (drag out): error notification with the install
   command, no crash.
 
