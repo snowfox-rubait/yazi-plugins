@@ -4,7 +4,8 @@
 -- Operates on selected files, else the hovered file. Targets are sorted by
 -- name (plain string sort) so numbering is deterministic. All operations act
 -- on the stem (name without extension) except numbering, which builds the
--- whole new name from a pattern. Nothing is renamed until the full batch
+-- whole new name from a pattern, and extension, which replaces the
+-- extension. Nothing is renamed until the full batch
 -- validates and the preview is confirmed; renames go through temporary names
 -- so swaps (a->b, b->a) work.
 
@@ -20,6 +21,24 @@ function M.split_name(name)
 		return stem, ext
 	end
 	return name, ""
+end
+
+-- Normalize user extension input: "txt" / ".txt" -> ".txt", "." -> ""
+-- (remove extension). Returns nil + error for empty input (cancel) or
+-- invalid characters (path separators, whitespace, control chars).
+-- Internal dots are allowed ("tar.gz" -> ".tar.gz").
+function M.normalize_ext(input)
+	if input == nil or input == "" then
+		return nil, "empty"
+	end
+	local ext = input:gsub("^%.+", "")
+	if ext == "" then
+		return ""
+	end
+	if ext:find("[/\\%s%c]") then
+		return nil, "Extension must not contain /, \\, or whitespace"
+	end
+	return "." .. ext
 end
 
 local function plain_replace(s, find, repl)
@@ -70,6 +89,11 @@ function M.transform(names, op, params)
 				return nil, "Find text is empty"
 			end
 			out[idx] = plain_replace(stem, params.find, params.repl) .. ext
+		elseif op == "extension" then
+			-- params.ext is normalized (".txt" or "" to remove); only the
+			-- final extension is replaced, dotfiles keep their whole name
+			-- as stem (split_name gives them no extension).
+			out[idx] = stem:gsub("%.$", "") .. params.ext
 		elseif op == "case" then
 			local s
 			if params.mode == "lower" then
@@ -150,6 +174,7 @@ local function ask_operation()
 			{ on = "s", desc = "Add suffix" },
 			{ on = "f", desc = "Find / replace" },
 			{ on = "c", desc = "Change case" },
+			{ on = "e", desc = "Change extension" },
 		},
 	})
 	if not cand then
@@ -196,6 +221,17 @@ local function ask_operation()
 			return nil
 		end
 		return "replace", { find = find, repl = repl }
+	elseif cand == 6 then
+		local input = prompt("New extension (txt or .txt, . removes):")
+		if input == nil or input == "" then
+			return nil -- empty cancels, like the numbering pattern prompt
+		end
+		local ext, err = M.normalize_ext(input)
+		if not ext then
+			notify(err, "error")
+			return nil
+		end
+		return "extension", { ext = ext }
 	else
 		local mode = ya.which({
 			cands = {
@@ -264,6 +300,7 @@ local function entry_inner()
 			changed[#changed + 1] = e
 		end
 	end
+	local unchanged = #entries - #changed
 	if #changed == 0 then
 		notify("No names would change")
 		return
@@ -359,7 +396,11 @@ local function entry_inner()
 	end
 
 	ya.emit("escape", {})
-	notify(string.format("Renamed %d file(s)", #changed))
+	if unchanged > 0 then
+		notify(string.format("Renamed %d file(s), %d unchanged", #changed, unchanged))
+	else
+		notify(string.format("Renamed %d file(s)", #changed))
+	end
 end
 
 

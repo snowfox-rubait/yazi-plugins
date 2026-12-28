@@ -7,7 +7,7 @@ or expect updates on upgrade.
 
 | Plugin | What | Requirements | Install |
 |---|---|---|---|
-| [pattern-rename.yazi](pattern-rename.yazi/) | Batch rename by pattern (numbering/prefix/suffix/find-replace/case), complementing native `r`. | none (pure Lua) | `ya pkg add snowfox-rubait/yazi-plugins:pattern-rename` |
+| [pattern-rename.yazi](pattern-rename.yazi/) | Batch rename by pattern (numbering/prefix/suffix/find-replace/case/extension), complementing native `r`. | none (pure Lua) | `ya pkg add snowfox-rubait/yazi-plugins:pattern-rename` |
 | [exif-metadata.yazi](exif-metadata.yazi/) | View/edit/strip file metadata via exiftool. | `exiftool` (Arch: `perl-image-exiftool`), `less` | `ya pkg add snowfox-rubait/yazi-plugins:exif-metadata` |
 | [image-convert.yazi](image-convert.yazi/) | Convert images via ImageMagick, any readable source format, identify-verified output. | ImageMagick (`magick`) | `ya pkg add snowfox-rubait/yazi-plugins:image-convert` |
 | [gvfs-mounts.yazi](gvfs-mounts.yazi/) | Mount/unmount/jump GVFS locations (SMB/NFS/SFTP/MTP/encrypted drives) via `gio`, Avahi discovery. | `gvfs` (+ `gvfs-smb`/`gvfs-nfs`/`gvfs-mtp`), `avahi`, `gnome-keyring` | `ya pkg add snowfox-rubait/yazi-plugins:gvfs-mounts` |
