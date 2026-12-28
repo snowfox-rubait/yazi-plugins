@@ -26,11 +26,15 @@ if ya and ya.sync then
 	end)
 end
 
--- Directory containing this main.lua (plugin dir, symlink-resolved by Yazi
--- or not -- either way appchooser.py sits next to it).
+-- Plugin dir via standard install location. Yazi's Lua sandbox does
+-- not expose the debug library, so debug.getinfo cannot locate this
+-- file; symlink and ya pkg installs both land in the config plugins dir.
 local function plugin_dir()
-	local src = debug.getinfo(1, "S").source:gsub("^@", "")
-	return src:match("^(.*)/[^/]+$") or "."
+	local cfg = os.getenv("XDG_CONFIG_HOME")
+	if not cfg or cfg == "" then
+		cfg = (os.getenv("HOME") or "~") .. "/.config"
+	end
+	return cfg .. "/yazi/plugins/open-with.yazi"
 end
 
 local function entry_inner()

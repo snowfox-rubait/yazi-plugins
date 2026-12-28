@@ -119,11 +119,18 @@ local function drag_out()
 end
 
 local function helper_path()
-	-- Same resolution open-with uses: this file's own directory
-	-- (works for symlink installs and ya pkg installs alike).
-	local src = debug.getinfo(1, "S").source:gsub("^@", "")
-	local dir = src:match("^(.*)/[^/]+$") or "."
-	return dir .. "/droptarget.py"
+	-- Yazi's Lua sandbox does not expose the debug library, so
+	-- debug.getinfo cannot locate this file (crashes drag-in).
+	-- Resolve via the standard plugin install location instead:
+	-- symlink installs and ya pkg installs both land here.
+	local cfg = os.getenv("XDG_CONFIG_HOME")
+	if not cfg or cfg == "" then
+		cfg = (os.getenv("HOME") or "~") .. "/.config"
+	end
+	local helper = cfg .. "/yazi/plugins/drag-drop.yazi/droptarget.py"
+	local o = Command("test"):arg({ "-f", helper }):output()
+	if o and o.status.success then return helper end
+	return nil
 end
 
 local function drag_in()
