@@ -78,7 +78,10 @@ GTK alert dialog, never silently.
 
 ## Files
 
-- `main.lua` — Yazi glue: collects targets, spawns the helper detached.
+- `main.lua` — Yazi glue: collects targets, spawns the helper and
+  waits for it in the async context (returning immediately gets the
+  child killed with the plugin task and no dialog appears — the same
+  trap as drag-drop's ripdrag popup).
   Helper path is resolved via the standard install location
   (`$XDG_CONFIG_HOME/yazi/plugins/open-with.yazi/`), not Lua's `debug`
   library (Yazi's sandbox does not expose it).
@@ -89,6 +92,8 @@ GTK alert dialog, never silently.
 
 - **No dialog appears** — check `python-gobject`/`gtk4` are installed
   and Yazi was launched from a graphical session (display env present).
+  On an old plugin version this was the detached-spawn bug above;
+  update and restart Yazi (a running instance keeps old plugin code).
 - **App missing from the list** — it is not registered for that content
   type in the mimeapps registry; check `gio mime <type>`. Registering
   is a desktop-file concern, outside this plugin.
