@@ -4,7 +4,11 @@
 Prints one local path per line on stdout after a successful drop, then
 exits 0. Policy (rubait, 2026-12-30): no .url shortcut files and no
 saved web pages; everything else saves. In priority order: file paths
-> image data > image URL > direct file URL > plain text. A URL is
+> image data > image URL > anchor href > page/other URL > text.
+Anchor hrefs (<a href> in the html fragment) outrank the page URL
+(text/x-moz-url): dragging a file link on a page offers the page as
+moz-url and the file only inside the html (GitHub, 2026-12-30).
+GitHub blob URLs also try their raw.githubusercontent.com form. A URL is
 only a means to fetch a file: image URLs (incl. Google Images / Bing
 wrappers, unwrapped via imgurl= / mediaurl=) and direct file URLs
 (pdf/zip/etc.) are downloaded (25MB cap) to a temp dir; a URL that
@@ -260,7 +264,7 @@ def parse_moz_url(text):
             if ln.strip().startswith(("http://", "https://"))]
 
 
-def extract_html_image_urls(text):
+def extract_html_image_urls(text, base=None):
     urls = []
     for m in re.finditer(
             r"<img\b[^>]*?\b(?:src|data-src)\s*=\s*[\"']([^\"']+)[\"']",
@@ -275,8 +279,83 @@ def extract_html_image_urls(text):
     for u in urls:
         if u.startswith("//"):
             u = "https:" + u
+        elif base and not u.startswith(("http://", "https://", "data:")):
+            u = urllib.parse.urljoin(base, u)
         if u.startswith(("http://", "https://")):
             out.append(u)
+    return out
+
+
+def extract_html_anchor_urls(text, base=None):
+    """<a href> targets from an html fragment, in document order.
+
+    Dragging a file/attachment link offers the *page* as moz-url and
+    the file only as an anchor inside text/html; without this the
+    helper fetched the page and rejected it. Relative hrefs resolve
+    against the moz-url base when present. Fragment-only, mailto:,
+    javascript:, tel:, data: hrefs are not downloadable files.
+    """
+    out = []
+    for m in re.finditer(
+            r"<a\b[^>]*?\bhref\s*=\s*[\"']([^\"']*)[\"']",
+            text, re.IGNORECASE):
+        u = html_mod.unescape(m.group(1).strip())
+        if not u or u.startswith(("#", "mailto:", "javascript:",
+                                   "tel:", "data:")):
+            continue
+        if u.startswith("//"):
+            u = "https:" + u
+        elif base and not u.startswith(("http://", "https://")):
+            u = urllib.parse.urljoin(base, u)
+        if u.startswith(("http://", "https://")) and u not in out:
+            out.append(u)
+    return out
+
+
+def github_raw_candidate(url):
+    """github.com/<o>/<r>/blob/<ref>/<path> -> raw URL, or None.
+
+    The blob page is HTML (rejected as a page link); the raw form is
+    the file itself. Ref is taken as one path segment (branch names
+    with slashes will 404 and the chain continues). Public repos
+    only; private raw URLs 404 and the chain continues.
+    """
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except ValueError:
+        return None
+    if parsed.netloc.lower() not in ("github.com", "www.github.com"):
+        return None
+    parts = [seg for seg in parsed.path.split("/") if seg]
+    if len(parts) < 5 or parts[2] != "blob":
+        return None
+    owner, repo, ref = parts[0], parts[1], parts[3]
+    path = "/".join(parts[4:])
+    return (f"https://raw.githubusercontent.com/{owner}/{repo}"
+            f"/{ref}/{path}")
+
+
+# Stashed URL priorities: image URLs first, then anchor hrefs (the
+# actual file link), then page/other URLs (moz-url, uri-list, plain).
+PRIO_IMAGE, PRIO_ANCHOR, PRIO_PAGE = 0, 1, 2
+
+
+def candidate_urls(stashed):
+    """Ordered, deduped download candidates from (url, priority).
+
+    Stable within each priority class. A GitHub blob candidate is
+    preceded by its raw form. Page-link rejection does not stop the
+    chain: try_downloads walks this whole list.
+    """
+    ordered = [u for u, _ in sorted(stashed, key=lambda t: t[1])]
+    out, seen = [], set()
+    for url in ordered:
+        url = unwrap_image_url(url)
+        raw = github_raw_candidate(url)
+        for cand in (raw, url) if raw else (url,):
+            if cand not in seen:
+                seen.add(cand)
+                out.append(cand)
     return out
 
 
@@ -364,7 +443,8 @@ class App(Gtk.Application):
         self.result = []
         self.exit_code = 0
         self.attempts = []
-        self.stashed_urls = []  # (url, is_image_url)
+        self.stashed_urls = []  # (url, priority)
+        self.moz_urls = []
         self.plain_text = None
         self.html_text = None
         self.moz_offered = False
@@ -491,15 +571,21 @@ class App(Gtk.Application):
             if files:
                 self.succeed(files, kind="file-list")
                 return
-            self.stashed_urls.extend((u, False) for u in urls)
+            self.stashed_urls.extend((u, PRIO_PAGE) for u in urls)
         elif mime.startswith("text/x-moz-url"):
             self.moz_offered = True
-            self.stashed_urls.extend(
-                (u, False) for u in parse_moz_url(text))
+            urls = parse_moz_url(text)
+            self.moz_urls.extend(urls)
+            self.stashed_urls.extend((u, PRIO_PAGE) for u in urls)
         elif mime == "text/html":
             self.html_text = text
+            base = self.moz_urls[0] if self.moz_urls else None
             self.stashed_urls.extend(
-                (u, True) for u in extract_html_image_urls(text))
+                (u, PRIO_IMAGE)
+                for u in extract_html_image_urls(text, base))
+            self.stashed_urls.extend(
+                (u, PRIO_ANCHOR)
+                for u in extract_html_anchor_urls(text, base))
         else:  # plain text variants
             if self.plain_text is None and text.strip():
                 self.plain_text = text
@@ -507,21 +593,15 @@ class App(Gtk.Application):
             # prose containing a URL is a text selection, saved as
             # text below, not fetched.
             if re.fullmatch(r"https?://\S+", text.strip()):
-                self.stashed_urls.append((text.strip(), False))
+                self.stashed_urls.append((text.strip(), PRIO_PAGE))
         self.next_attempt()
 
     def try_downloads(self):
-        # Image URLs before generic URLs (priority), stable within
-        # each class. A page-link failure does not stop the chain:
-        # moz-url page + html <img> must still save the image.
-        ordered = ([u for u, img in self.stashed_urls if img]
-                   + [u for u, img in self.stashed_urls if not img])
-        seen, errors = set(), list(self.errors)
-        for url in ordered:
-            url = unwrap_image_url(url)
-            if url in seen:
-                continue
-            seen.add(url)
+        # Image URLs, then anchor hrefs, then page/other URLs. A
+        # page-link failure does not stop the chain: moz-url page +
+        # html <img>/<a> must still save the image/file.
+        errors = list(self.errors)
+        for url in candidate_urls(self.stashed_urls):
             try:
                 path, kind = download(url)
             except Exception as e:  # noqa: BLE001
@@ -596,6 +676,35 @@ def self_test():
         ["https://cdn.h/p.webp"]
     assert extract_plain_urls("see https://h/i.png ok") == \
         ["https://h/i.png"]
+    # Anchor hrefs: document order, dedupe, junk schemes skipped,
+    # relative resolved against moz-url base, entities unescaped.
+    assert extract_html_anchor_urls(
+        '<a href="https://h/doc.pdf">d</a> <a href="#frag">f</a>'
+        '<a href="mailto:a@b.c">m</a><a href="javascript:x()">j</a>'
+        '<a href="https://h/doc.pdf">again</a>'
+        "<a href='/rel.zip?a=1&amp;b=2'>r</a>",
+        base="https://h/dir/page") == \
+        ["https://h/doc.pdf", "https://h/rel.zip?a=1&b=2"]
+    assert extract_html_anchor_urls('<a href="file.txt">f</a>',
+        base="https://h/dir/page") == ["https://h/dir/file.txt"]
+    assert extract_html_anchor_urls("<p>no links</p>") == []
+    # GitHub blob -> raw candidate; non-blob/non-GitHub untouched.
+    assert github_raw_candidate(
+        "https://github.com/o/r/blob/main/dir/f.pdf") == \
+        "https://raw.githubusercontent.com/o/r/main/dir/f.pdf"
+    assert github_raw_candidate(
+        "https://github.com/o/r/releases/download/v1/a.zip") is None
+    assert github_raw_candidate("https://h/blob/main/f") is None
+    # Ordering: image > anchor (raw before blob) > page; dedupe.
+    assert candidate_urls([
+        ("https://github.com/o/r", PRIO_PAGE),
+        ("https://github.com/o/r/blob/main/f.txt", PRIO_ANCHOR),
+        ("https://h/pic.png", PRIO_IMAGE),
+        ("https://github.com/o/r", PRIO_PAGE),
+    ]) == ["https://h/pic.png",
+           "https://raw.githubusercontent.com/o/r/main/f.txt",
+           "https://github.com/o/r/blob/main/f.txt",
+           "https://github.com/o/r"]
     assert unwrap_image_url(
         "https://www.google.com/imgres?imgurl=https%3A%2F%2Fh%2Fpic.jpg"
         "&imgrefurl=https%3A%2F%2Fpage%2F") == "https://h/pic.jpg"

@@ -74,14 +74,16 @@ no saved web pages; everything else saves. In priority order:
 | Local files (file manager) | Copied/moved as-is |
 | Image data (browser image drag) | Saved as `dropped-image.*` |
 | Image URL (`text/uri-list` / Firefox `text/x-moz-url`, `<img>` src from `text/html`) | Downloaded and saved; Google Images / Bing wrappers unwrapped (`imgurl=` / `mediaurl=`) |
-| Direct file URL (link to a pdf/zip/etc.) | Downloaded and saved under its real filename (`Content-Disposition`, else URL name; extension from content type if missing) |
+| Direct file URL (link to a pdf/zip/etc.) | Downloaded and saved under its real filename (`Content-Disposition`, else URL name; extension from content type if missing). `<a href>` anchors inside the dropped HTML are tried before the page URL — dragging a file link on GitHub offers the page as the URL and the file only as an anchor; GitHub `blob/` links also try their `raw.githubusercontent.com` form (public repos) |
 | Plain text selection | Saved as `dropped-text.txt` |
 | Page link / web page URL | **Rejected** — notification "page links not saved", nothing written |
 
 A URL is only a means to fetch a file: downloads use a browser
 user-agent, follow redirects, and are capped at 25MB. If the response
-is an HTML page, it was a page link and is refused (an `<img>` found
-in the same drop still saves — the image chain runs first). Failures
+is an HTML page, it was a page link and is refused (an `<img>` or
+file `<a href>` found in the same drop still saves — image URLs run
+first, then anchors, then the page URL; a rejection doesn't stop
+the chain). Failures
 notify with the reason (e.g. download HTTP status) and are logged
 with the offered mime types and chosen kind to
 `~/.cache/yazi-drag-drop.log` — check there first if a browser drag
