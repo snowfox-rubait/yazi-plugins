@@ -60,22 +60,31 @@ plugin task and the popup never appears. Yazi stays usable meanwhile.
 
 ## Drag in (`<D`)
 
-Press `<D`: a compact GTK popup ("Drop files or images here") appears.
+Press `<D`: a compact GTK popup ("Drop files, images, or text here")
+appears.
 Drop onto it, then pick copy / move / cancel in Yazi; files land in
 the current directory. Collisions are skipped and reported, never
 overwritten; files already in the directory are skipped.
 
-Anything without a local file path is handled, in priority order:
-file paths, image data (saved as `dropped-image.*`), direct image URL
-(`text/uri-list` / Firefox `text/x-moz-url`), the `<img>` src from
-`text/html`, then a plain-text URL. So dragging an image straight from
-a browser (Zen/Firefox, Google Images results included) works: Google
-Images / Bing wrapper URLs are unwrapped (`imgurl=` / `mediaurl=`) to
-the real image; downloads use a browser user-agent, follow redirects,
-are capped at 25MB, and must actually be images (an HTML page URL is
-rejected with the reason, not saved). Failures notify with the reason
-(e.g. download HTTP status) and are logged with the offered mime types
-to `~/.cache/yazi-drag-drop.log` — check there first if a browser drag
+Policy: **accept everything except URLs** — no `.url` shortcut files,
+no saved web pages; everything else saves. In priority order:
+
+| Dropped | Result |
+|---|---|
+| Local files (file manager) | Copied/moved as-is |
+| Image data (browser image drag) | Saved as `dropped-image.*` |
+| Image URL (`text/uri-list` / Firefox `text/x-moz-url`, `<img>` src from `text/html`) | Downloaded and saved; Google Images / Bing wrappers unwrapped (`imgurl=` / `mediaurl=`) |
+| Direct file URL (link to a pdf/zip/etc.) | Downloaded and saved under its real filename (`Content-Disposition`, else URL name; extension from content type if missing) |
+| Plain text selection | Saved as `dropped-text.txt` |
+| Page link / web page URL | **Rejected** — notification "page links not saved", nothing written |
+
+A URL is only a means to fetch a file: downloads use a browser
+user-agent, follow redirects, and are capped at 25MB. If the response
+is an HTML page, it was a page link and is refused (an `<img>` found
+in the same drop still saves — the image chain runs first). Failures
+notify with the reason (e.g. download HTTP status) and are logged
+with the offered mime types and chosen kind to
+`~/.cache/yazi-drag-drop.log` — check there first if a browser drag
 does nothing.
 
 ## Limits
@@ -91,8 +100,8 @@ does nothing.
   `ripdrag --target`, which only accepts local file paths — browser
   image drags offer image data/URL, not local files, so ripdrag alone
   cannot catch them.
-- Drag-in downloads are image-only by design (25MB cap); arbitrary URL
-  drops are rejected with the reason.
+- Drag-in downloads are capped at 25MB. Page links are rejected by
+  design (see policy table); direct file links download.
 
 ## Troubleshooting
 

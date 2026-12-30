@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Drop target for drag-drop.yazi: accepts files, image data, and URLs.
+"""Drop target for drag-drop.yazi: accepts everything except URLs.
 
 Prints one local path per line on stdout after a successful drop, then
-exits 0. Browser image drags offer no local file: depending on browser
-and site they offer image data, text/uri-list / text/x-moz-url with an
-http(s) URL (Google Images offers a wrapper URL with the real image in
-its imgurl= parameter), and/or text/html containing an <img> tag. All
-of those are handled, in priority order: file paths > image data >
-direct image URL > <img> src from HTML > plain-text URL. URLs are
-downloaded (25MB cap, image content only) to a temp dir and the
-resulting path printed.
+exits 0. Policy (rubait, 2026-12-30): no .url shortcut files and no
+saved web pages; everything else saves. In priority order: file paths
+> image data > image URL > direct file URL > plain text. A URL is
+only a means to fetch a file: image URLs (incl. Google Images / Bing
+wrappers, unwrapped via imgurl= / mediaurl=) and direct file URLs
+(pdf/zip/etc.) are downloaded (25MB cap) to a temp dir; a URL that
+returns an HTML page is a page link and is rejected. Plain text
+selections save as dropped-text.txt.
 
 Diagnostics (offered mimes, chosen type, errors; never file contents)
 are appended to ~/.cache/yazi-drag-drop.log. A handled failure prints
@@ -19,6 +19,7 @@ prints nothing and exits 0. Requires python-gobject + gtk4.
 """
 import datetime
 import html as html_mod
+import mimetypes
 import os
 import re
 import sys
@@ -62,8 +63,21 @@ CTYPE_EXT = {
     "image/gif": ".gif", "image/avif": ".avif", "image/bmp": ".bmp",
     "image/svg+xml": ".svg", "image/x-icon": ".ico",
     "image/vnd.microsoft.icon": ".ico", "image/tiff": ".tiff",
+    "application/pdf": ".pdf", "application/zip": ".zip",
+    "application/x-tar": ".tar", "application/gzip": ".gz",
+    "application/x-gzip": ".gz", "application/x-bzip2": ".bz2",
+    "application/x-xz": ".xz", "application/x-7z-compressed": ".7z",
+    "application/vnd.rar": ".rar", "application/x-rar-compressed": ".rar",
+    "text/plain": ".txt", "text/csv": ".csv", "text/markdown": ".md",
+    "application/json": ".json", "audio/mpeg": ".mp3",
+    "audio/ogg": ".ogg", "audio/wav": ".wav", "audio/x-wav": ".wav",
+    "video/mp4": ".mp4", "video/webm": ".webm",
+    "video/x-matroska": ".mkv",
 }
-IMAGE_EXTS = set(CTYPE_EXT.values()) | {".jpeg"}
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif",
+              ".bmp", ".svg", ".ico", ".tiff"}
+IMAGE_CTYPES = {c for c in CTYPE_EXT if c.startswith("image/")}
+PAGE_CTYPES = {"text/html", "application/xhtml+xml"}
 
 
 def log(msg):
@@ -104,7 +118,17 @@ def sniff_ext(data):
         return ".bmp"
     if data.lstrip()[:5].lower() in (b"<svg ", b"<svg>", b"<?xml"):
         return ".svg"
+    if data.startswith(b"%PDF-"):
+        return ".pdf"
+    if data.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")):
+        return ".zip"
     return None
+
+
+def looks_like_html(data):
+    head = data[:512].lstrip().lower()
+    return head.startswith((b"<!doctype html", b"<html", b"<head",
+                            b"<body"))
 
 
 def unwrap_image_url(url):
@@ -128,21 +152,53 @@ def unwrap_image_url(url):
     return url
 
 
-def process_download(url, data, ctype):
-    """Validate downloaded bytes are an image; save; return path."""
+def disposition_name(header):
+    """Filename from a Content-Disposition header, or None."""
+    if not header:
+        return None
+    m = re.search(r"filename\*\s*=\s*[^']*'[^']*'([^;]+)", header)
+    if m:
+        return urllib.parse.unquote(m.group(1).strip().strip('"'))
+    m = re.search(r'filename\s*=\s*"([^"]+)"', header)
+    if m:
+        return m.group(1)
+    m = re.search(r"filename\s*=\s*([^;]+)", header)
+    if m:
+        return m.group(1).strip().strip('"')
+    return None
+
+
+def process_download(url, data, ctype, disposition=None):
+    """Validate downloaded bytes; save; return (path, kind).
+
+    Everything except a web page saves: images and direct files
+    (pdf/zip/etc.). An HTML response means the dropped URL was a
+    page link, which the policy rejects.
+    """
     if len(data) > MAX_BYTES:
         raise ValueError("download too large (>25MB)")
-    ext = sniff_ext(data) or CTYPE_EXT.get((ctype or "").lower())
-    if not ext:
+    ctype = (ctype or "").lower()
+    sniffed = sniff_ext(data)
+    is_image = sniffed in IMAGE_EXTS or ctype in IMAGE_CTYPES
+    if not is_image and (ctype in PAGE_CTYPES or looks_like_html(data)):
         host = urllib.parse.urlparse(url).netloc
         raise ValueError(
-            f"URL returned {ctype or 'unknown content'}, not an image ({host})")
-    name = urllib.parse.unquote(
+            f"page links not saved ({host} returned a web page)")
+    name = disposition_name(disposition) or urllib.parse.unquote(
         os.path.basename(urllib.parse.urlparse(url).path)) or "download"
     stem, old_ext = os.path.splitext(name)
-    if old_ext.lower() not in IMAGE_EXTS:
-        name = (stem or "download") + ext
-    return save_bytes(name, data)
+    if is_image:
+        ext = sniffed or CTYPE_EXT.get(ctype, ".png")
+        if old_ext.lower() not in IMAGE_EXTS:
+            name = (stem or "download") + ext
+        kind = "image-url"
+    else:
+        if not old_ext:
+            ext = (sniffed or CTYPE_EXT.get(ctype)
+                   or mimetypes.guess_extension(ctype) or "")
+            name = (stem or "download") + ext
+        kind = "file-url"
+    return save_bytes(name, data), kind
 
 
 def download(url):
@@ -161,17 +217,18 @@ def download(url):
         with urllib.request.urlopen(req, timeout=15) as resp:
             data = resp.read(MAX_BYTES + 1)
             ctype = resp.headers.get_content_type()
+            disposition = resp.headers.get("Content-Disposition")
             status = resp.status
             url = resp.geturl()  # name from final URL after redirects
     except urllib.error.HTTPError as e:
         raise ValueError(
-            f"HTTP {e.code} downloading image from {parsed.netloc}") from e
+            f"HTTP {e.code} downloading from {parsed.netloc}") from e
     except urllib.error.URLError as e:
         raise ValueError(
             f"download failed from {parsed.netloc}: {e.reason}") from e
     log(f"download host={parsed.netloc} status={status} "
         f"ctype={ctype} bytes={len(data)}")
-    return process_download(url, data, ctype)
+    return process_download(url, data, ctype, disposition)
 
 
 def decode_text(raw):
@@ -227,6 +284,57 @@ def extract_plain_urls(text):
     return re.findall(r"https?://[^\s<>\"']+", text)
 
 
+def html_to_text(text):
+    """Visible text of an HTML fragment (tags stripped)."""
+    text = re.sub(r"<(script|style)\b.*?</\1>", " ", text,
+                  flags=re.IGNORECASE | re.DOTALL)
+    text = re.sub(r"<br\s*/?>|</(p|div|li|tr|h[1-6])>", "\n", text,
+                  flags=re.IGNORECASE)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = html_mod.unescape(text)
+    lines = [re.sub(r"[ \t]+", " ", ln).strip()
+             for ln in text.splitlines()]
+    return "\n".join(ln for ln in lines if ln)
+
+
+def single_link_text(html_text):
+    """Anchor text if the fragment is one bare <a> link, else None.
+
+    A link drag offers html like <a href="...">Title</a> plus plain
+    text "Title"; that is a URL drop, not a text selection, and must
+    not fall back to saving the title as dropped-text.txt.
+    """
+    m = re.fullmatch(
+        r"\s*<a\b[^>]*>(.*?)</a>\s*", html_text,
+        re.IGNORECASE | re.DOTALL)
+    if not m:
+        return None
+    return html_to_text(m.group(1))
+
+
+def text_candidate(plain, html_text, moz_offered):
+    """Text to save as dropped-text.txt, or None.
+
+    Link drags (moz-url offered, bare-anchor html, or plain text that
+    is exactly one URL) are URL drops: no text fallback. Genuine text
+    selections save as-is.
+    """
+    if moz_offered:
+        return None
+    if html_text and single_link_text(html_text) is not None:
+        return None
+    text = (plain or "").strip("\n")
+    if not text.strip() and html_text:
+        if extract_html_image_urls(html_text):
+            return None
+        text = html_to_text(html_text)
+    if not text.strip():
+        return None
+    if re.fullmatch(r"https?://\S+", text.strip()):
+        return None
+    return text if text.endswith("\n") else text + "\n"
+
+
 def choose_attempts(offered):
     return [m for m in ATTEMPT_ORDER if m in offered]
 
@@ -246,7 +354,7 @@ def handle_value(value):
         files, urls = parse_uri_list(value)
         paths.extend(files)
         for u in urls:
-            paths.append(download(u))
+            paths.append(download(u)[0])
     return paths
 
 
@@ -256,14 +364,17 @@ class App(Gtk.Application):
         self.result = []
         self.exit_code = 0
         self.attempts = []
-        self.stashed_urls = []
+        self.stashed_urls = []  # (url, is_image_url)
+        self.plain_text = None
+        self.html_text = None
+        self.moz_offered = False
         self.errors = []
         self.drop = None
 
     def do_activate(self):
         win = Gtk.ApplicationWindow(application=self, title="Drop here")
         win.set_default_size(320, 180)
-        label = Gtk.Label(label="Drop files or images here")
+        label = Gtk.Label(label="Drop files, images, or text here")
         label.set_margin_top(24)
         label.set_margin_bottom(24)
         label.set_margin_start(24)
@@ -371,46 +482,74 @@ class App(Gtk.Application):
             if not raw:
                 raise ValueError("empty image data")
             ext = sniff_ext(raw) or CTYPE_EXT.get(mime, ".png")
-            self.succeed([save_bytes(f"dropped-image{ext}", raw)])
+            self.succeed([save_bytes(f"dropped-image{ext}", raw)],
+                         kind="image-data")
             return
         text = decode_text(raw)
         if mime == "text/uri-list":
             files, urls = parse_uri_list(text)
             if files:
-                self.succeed(files)
+                self.succeed(files, kind="file-list")
                 return
-            self.stashed_urls.extend(urls)
+            self.stashed_urls.extend((u, False) for u in urls)
         elif mime.startswith("text/x-moz-url"):
-            self.stashed_urls.extend(parse_moz_url(text))
+            self.moz_offered = True
+            self.stashed_urls.extend(
+                (u, False) for u in parse_moz_url(text))
         elif mime == "text/html":
-            self.stashed_urls.extend(extract_html_image_urls(text))
+            self.html_text = text
+            self.stashed_urls.extend(
+                (u, True) for u in extract_html_image_urls(text))
         else:  # plain text variants
-            self.stashed_urls.extend(extract_plain_urls(text))
+            if self.plain_text is None and text.strip():
+                self.plain_text = text
+            # A bare URL in plain text may still be a direct file;
+            # prose containing a URL is a text selection, saved as
+            # text below, not fetched.
+            if re.fullmatch(r"https?://\S+", text.strip()):
+                self.stashed_urls.append((text.strip(), False))
         self.next_attempt()
 
     def try_downloads(self):
+        # Image URLs before generic URLs (priority), stable within
+        # each class. A page-link failure does not stop the chain:
+        # moz-url page + html <img> must still save the image.
+        ordered = ([u for u, img in self.stashed_urls if img]
+                   + [u for u, img in self.stashed_urls if not img])
         seen, errors = set(), list(self.errors)
-        for url in self.stashed_urls:
+        for url in ordered:
             url = unwrap_image_url(url)
             if url in seen:
                 continue
             seen.add(url)
             try:
-                path = download(url)
+                path, kind = download(url)
             except Exception as e:  # noqa: BLE001
                 log(f"download failed: {e}")
                 errors.append(str(e))
                 continue
-            self.succeed([path])
+            self.succeed([path], kind=kind)
+            return
+        text = text_candidate(self.plain_text, self.html_text,
+                              self.moz_offered)
+        if text is not None:
+            path = save_bytes("dropped-text.txt",
+                              text.encode("utf-8"))
+            self.succeed([path], kind="text")
             return
         if errors:
-            self.fail("; ".join(errors))
+            # Page-link rejection is the policy answer; surface it
+            # alone instead of burying it in per-mime noise.
+            page = [e for e in errors
+                    if e.startswith("page links not saved")]
+            self.fail(page[0] if page else "; ".join(errors))
         else:
-            self.fail("Drop contained no files, image data, or image URL")
+            self.fail("Drop contained no files, image, file URL, "
+                      "or text")
 
-    def succeed(self, paths):
+    def succeed(self, paths, kind="file-list"):
         self.result = paths
-        log(f"success paths={len(paths)}")
+        log(f"success kind={kind} paths={len(paths)}")
         if self.drop:
             # Finish with an action the source actually offered.
             offered = int(self.drop.get_actions())
@@ -464,16 +603,45 @@ def self_test():
     png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
     assert sniff_ext(png) == ".png"
     # Wrapper/extensionless URL + image bytes -> named with real ext.
-    assert process_download("https://h/photo", png,
-                            "application/octet-stream").endswith("photo.png")
+    path, kind = process_download("https://h/photo", png,
+                                  "application/octet-stream")
+    assert path.endswith("photo.png") and kind == "image-url"
     assert process_download("https://h/pic.php?id=3", png,
-                            "image/png").endswith("pic.png")
-    try:
-        process_download("https://h/page", b"<html>nope</html>",
-                         "text/html")
-        raise AssertionError("html accepted as image")
-    except ValueError as e:
-        assert "not an image" in str(e)
+                            "image/png")[0].endswith("pic.png")
+    # Direct files save: pdf by ctype/sniff, zip by disposition name,
+    # extensionless by ctype.
+    path, kind = process_download("https://h/doc.pdf", b"%PDF-1.7 x",
+                                  "application/pdf")
+    assert path.endswith("doc.pdf") and kind == "file-url"
+    assert process_download(
+        "https://h/dl?id=3", b"PK\x03\x04zz", "application/zip",
+        'attachment; filename="pack.zip"')[0].endswith("pack.zip")
+    assert process_download(
+        "https://h/dl", b"%PDF-1.7", "application/pdf"
+        )[0].endswith("dl.pdf")
+    assert disposition_name(
+        "attachment; filename*=UTF-8''my%20file.zip") == "my file.zip"
+    # Page links reject, by ctype and by sniffed HTML body.
+    for ctype, body in (("text/html", b"<html>nope</html>"),
+                        ("application/octet-stream",
+                         b"<!DOCTYPE html><html>nope</html>")):
+        try:
+            process_download("https://h/page", body, ctype)
+            raise AssertionError("page accepted")
+        except ValueError as e:
+            assert "page links not saved" in str(e)
+    # Text policy: selections save, link drags do not.
+    assert text_candidate("hello world", None, False) == "hello world\n"
+    assert text_candidate("see https://h/x ok", None,
+                          False).startswith("see https://")
+    assert text_candidate("https://h/page", None, False) is None
+    assert text_candidate("Title", '<a href="https://h/">Title</a>',
+                          False) is None
+    assert text_candidate("Title", None, True) is None
+    assert text_candidate(None, "<p>Some <b>prose</b></p>",
+                          False) == "Some prose\n"
+    assert text_candidate(None, '<img src="https://h/p.png">',
+                          False) is None
     print("self-test ok")
 
 
