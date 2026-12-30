@@ -277,13 +277,15 @@ class App(Gtk.Application):
         for mime in ACCEPT_MIMES:
             builder.add_mime_type(mime)
         builder.add_gtype(Gdk.FileList)
-        # COPY|LINK: browser URL/image drags offer LINK (Firefox/Zen),
-        # file managers offer COPY/MOVE. COPY-only target gets accept
-        # on hover but the drop is never delivered (verified in log:
-        # accept lines with no drop line, 2026-12-30).
+        # Accept COPY|MOVE|LINK: Zen offers MOVE only for image/URL
+        # drags (log 2026-12-30: accept actions=2, no drop line, with
+        # COPY|LINK mask), file managers offer COPY/MOVE. A mask that
+        # doesn't intersect the offered actions gets hover-accept but
+        # the drop is never delivered.
         target = Gtk.DropTargetAsync.new(
             builder.to_formats(),
-            Gdk.DragAction.COPY | Gdk.DragAction.LINK)
+            Gdk.DragAction.COPY | Gdk.DragAction.MOVE
+            | Gdk.DragAction.LINK)
         target.connect("accept", self.on_accept)
         target.connect("drop", self.on_drop)
         win.add_controller(target)
@@ -412,9 +414,12 @@ class App(Gtk.Application):
         if self.drop:
             # Finish with an action the source actually offered.
             offered = int(self.drop.get_actions())
-            action = (Gdk.DragAction.COPY
-                      if offered & int(Gdk.DragAction.COPY)
-                      else Gdk.DragAction.LINK)
+            # Prefer COPY (finishing MOVE can make a file manager
+            # delete the source); fall back to whatever was offered.
+            action = next(
+                (a for a in (Gdk.DragAction.COPY, Gdk.DragAction.MOVE,
+                             Gdk.DragAction.LINK)
+                 if offered & int(a)), Gdk.DragAction.COPY)
             self.drop.finish(action)
         for p in paths:
             print(p, flush=True)

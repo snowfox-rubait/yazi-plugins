@@ -107,4 +107,4 @@ does nothing.
 - **Copy vs move surprise on drag-out** — the receiving app decides;
   check its modifier-key conventions.
 
-Browser drags offer the LINK drag action; the drop target accepts COPY|LINK (COPY-only targets see hover but never receive the drop).
+Zen offers the MOVE drag action for image/URL drags (verified in log, actions=2); the drop target accepts COPY|MOVE|LINK and finishes preferring COPY so file managers do not delete sources. A target whose action mask does not intersect the offered actions sees hover-accept but never receives the drop.
