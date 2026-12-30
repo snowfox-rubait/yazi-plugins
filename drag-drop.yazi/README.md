@@ -106,3 +106,5 @@ does nothing.
   rule above and reload the compositor.
 - **Copy vs move surprise on drag-out** — the receiving app decides;
   check its modifier-key conventions.
+
+Browser drags offer the LINK drag action; the drop target accepts COPY|LINK (COPY-only targets see hover but never receive the drop).

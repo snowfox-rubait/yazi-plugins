@@ -2,7 +2,8 @@
 -- Key (keymap.toml): O. Native Yazi picker stays on <A-O>.
 --
 -- Spawns appchooser.py (PyGObject + Gtk4, in this plugin directory)
--- detached with the selected files, else the hovered file. The dialog
+-- with the selected files, else the hovered file, and waits
+-- for it (detached spawn gets killed with the plugin task). The dialog
 -- lists applications from the system mimeapps registry -- the same data
 -- behind `gio mime` and Folio's Open With dialog -- so defaults set here
 -- apply system-wide. No Folio (or any file manager) dependency.
@@ -55,8 +56,14 @@ local function entry_inner()
 		notify("Failed to start app chooser: " .. tostring(err), "error")
 		return
 	end
-	-- Detached: dialog runs independently, Yazi stays usable. The script
-	-- reports its own failures via a GTK alert dialog.
+	-- Wait for the dialog: returning immediately gets the spawned
+	-- child killed with the plugin task (same bug drag-out had;
+	-- verified 2026-12-30: O did nothing, no dialog, no notify).
+	-- Async context, so Yazi stays usable while the dialog is open.
+	local status = child:wait()
+	if status and not status.success then
+		notify("App chooser exited with an error", "error")
+	end
 end
 
 local function entry(self, job)

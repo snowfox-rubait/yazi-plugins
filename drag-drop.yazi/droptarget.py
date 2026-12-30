@@ -277,8 +277,13 @@ class App(Gtk.Application):
         for mime in ACCEPT_MIMES:
             builder.add_mime_type(mime)
         builder.add_gtype(Gdk.FileList)
-        target = Gtk.DropTargetAsync.new(builder.to_formats(),
-                                         Gdk.DragAction.COPY)
+        # COPY|LINK: browser URL/image drags offer LINK (Firefox/Zen),
+        # file managers offer COPY/MOVE. COPY-only target gets accept
+        # on hover but the drop is never delivered (verified in log:
+        # accept lines with no drop line, 2026-12-30).
+        target = Gtk.DropTargetAsync.new(
+            builder.to_formats(),
+            Gdk.DragAction.COPY | Gdk.DragAction.LINK)
         target.connect("accept", self.on_accept)
         target.connect("drop", self.on_drop)
         win.add_controller(target)
@@ -290,7 +295,8 @@ class App(Gtk.Application):
 
     def on_accept(self, target, drop):
         offered = self.offered_mimes(drop)
-        log(f"accept offered={drop.get_formats().to_string()} "
+        log(f"accept actions={int(drop.get_actions())} "
+            f"offered={drop.get_formats().to_string()} "
             f"matched={sorted(offered)}")
         return bool(offered) or drop.get_formats().contain_gtype(
             Gdk.FileList)
@@ -298,7 +304,8 @@ class App(Gtk.Application):
     def on_drop(self, target, drop, x, y):
         self.drop = drop
         offered = self.offered_mimes(drop)
-        log(f"drop offered={drop.get_formats().to_string()} "
+        log(f"drop actions={int(drop.get_actions())} "
+            f"offered={drop.get_formats().to_string()} "
             f"matched={sorted(offered)}")
         self.attempts = choose_attempts(offered)
         if not self.attempts:
@@ -403,7 +410,12 @@ class App(Gtk.Application):
         self.result = paths
         log(f"success paths={len(paths)}")
         if self.drop:
-            self.drop.finish(Gdk.DragAction.COPY)
+            # Finish with an action the source actually offered.
+            offered = int(self.drop.get_actions())
+            action = (Gdk.DragAction.COPY
+                      if offered & int(Gdk.DragAction.COPY)
+                      else Gdk.DragAction.LINK)
+            self.drop.finish(action)
         for p in paths:
             print(p, flush=True)
         self.quit()
